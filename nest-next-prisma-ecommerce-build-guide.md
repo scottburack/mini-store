@@ -119,6 +119,19 @@ For each slice, Claude provides the code, commands, a verification step, and a "
 - Explain: security groups vs firewall, why 22 is locked down, secrets handling, `migrate deploy` vs `migrate dev`, and the tradeoffs of EC2 vs ECS Fargate vs App Runner
 - Optional stretch: Supabase Storage for product images
 
+**Slice 8: Hardening (collected during the build)**
+Review findings and known gaps to fix once the app works end to end. Add to this list as new ones come up.
+- **Atomic cart line updates:** `addItem` and `updateItem` read the quantity, check stock, then write as separate queries, so two concurrent adds to the same line (quantity 9, stock 10) can both pass and store 11. Wrap the read/check/write in a transaction that starts with `SELECT … FROM carts WHERE id = $1 FOR UPDATE` (a `withCartLock` helper), so mutations of the same cart run one at a time. Apply the same lock to the user cart in `mergeGuestCart`. No cross-cart inventory reservation; checkout still owns that.
+- **99-per-line cap on the combined quantity:** `AddCartItemDto` caps only the increment, so with stock 150, adding 99 then 1 stores 100. Above 99, PATCH validation rejects even a decrement, so the line is stuck. In `addItem`, check `existing + quantity <= MAX_LINE_QUANTITY` (400 "Max 99 per item") alongside the stock check.
+- **Merge leaves sold-out lines behind:** in `mergeGuestCart`, when the capped quantity is 0 (stock dropped to 0) the loop `continue`s, leaving any existing account line for that product untouched while the guest cart is deleted. Delete the account line (`deleteMany({ cartId: userCart.id, productId })`) before continuing.
+- **Over-stock lines can't be decreased:** if a line has 5 but stock is now 2, − submits 4, Nest returns 400 and the Server Action throws. In `cart-view.tsx`, set − to `Math.min(quantity - 1, stock)`, disable − (and +) when stock is 0 so the only option is Remove, and show an "Only N left" note when `quantity > stock`.
+- **Floating promises:** enable `@typescript-eslint/no-floating-promises` in the api (a missing `return` in a handler once made DELETE respond before the delete finished).
+- **Merge N+1:** `mergeGuestCart` runs two queries per item; load the user's items once and batch the writes.
+- **Header resilience:** `CartLink` and `UserNav` throw if Nest is down, which breaks every page; fall back to a plain "Cart" link / logged-out nav and log the error.
+- **Token revocation:** logout only deletes the cookie, so a copied JWT stays valid until expiry. Add a `tokenVersion` column checked by the guard, or short-lived access tokens with refresh.
+- **Types tidy-up:** move `JwtPayload` from `auth.service.ts` into `auth.types.ts`.
+- Verify: a concurrent same-line add test can't exceed stock; full flow still passes.
+
 ## 7. Prisma, Supabase and AWS points to include where relevant
 
 - One `PrismaClient` instance via the Nest provider, with shutdown hooks
